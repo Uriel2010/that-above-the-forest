@@ -1,4 +1,5 @@
 using UnityEngine;
+using System.Collections;
 
 public class FantasmaMovement : MonoBehaviour
 {
@@ -7,11 +8,18 @@ public class FantasmaMovement : MonoBehaviour
     int posicionActual = 0;
 
     
-    public float distanciaDeteccion = 1f;
+   public float distanciaDeteccion = 2f;   // antes 1f
+   public float retrasoDesaparecer = 0.5f; // segundos que tarda en desaparecer desde que sale el humo
+
+bool ocupado = false;
+bool caminoActivo = false;
+Renderer[] renders;
+Collider[] colliders;
+Vector3 offsetCuerpo; 
     public float velocidadCamino = 3f; // divide la distancia, más alto = más lento
     public float duracionParticula = 3f;
     public Transform fps;
-    public ParticleSystem particulas; // efecto al teletransportarse
+    public GameObject humoPrefab; // prefab del humo
     public ParticleSystem camino;     // partículas fantasma -> fps
     private AudioSource audioSource;
     public AudioClip sonidoDesaparecer;
@@ -47,27 +55,31 @@ public class FantasmaMovement : MonoBehaviour
         new int[]{}
     };
 
-    void Start()
-    {
+   void Start()
+{
+    audioSource = GetComponent<AudioSource>();
+    renders = GetComponentsInChildren<Renderer>();
+    colliders = GetComponentsInChildren<Collider>();
+    Bounds b = new Bounds(transform.position, Vector3.zero);
+foreach (var r in renders)
+    if (!(r is ParticleSystemRenderer)) b.Encapsulate(r.bounds);
+offsetCuerpo = b.center - transform.position;
 
-audioSource = GetComponent<AudioSource>();
+var sh = camino.shape;
+sh.shapeType = ParticleSystemShapeType.Box;
+sh.scale = b.size;
+
+}
+   public void ActivarCamino()
+{
+    caminoActivo = true;
+    if (!ocupado) camino.Play();
+}
 
 
-    Collider[] enZona = Physics.OverlapSphere(transform.position, distanciaDeteccion);
-    foreach (Collider c in enZona)
-    {
-        if (c.CompareTag("Player"))
-        {
-            AvanzarSiguiente();
-            break;
-        }
-    }
-    camino.Play();
-
-    }
     void Update()
     {
-        camino.transform.position = transform.position;
+        camino.transform.position = transform.position + offsetCuerpo;
         camino.transform.LookAt(fps);
 
         float distancia = Vector3.Distance(transform.position, fps.position);
@@ -76,23 +88,18 @@ audioSource = GetComponent<AudioSource>();
         var main = camino.main;
         main.startLifetime = duracionParticula;
         main.startSpeed = velocidad;
+        if (!ocupado && !EsFinal() && distancia <= distanciaDeteccion)
+    StartCoroutine(DesaparecerConHumo());
 
         
     }
-    void OnTriggerEnter(Collider other)
-    {
     
-        if (other.CompareTag("Player"))
-            AvanzarSiguiente();
-    }
 
     void AvanzarSiguiente()
     {
         int[][] tabla = etapaActual == Etapa.Parque ? puedoIrParque : puedoIrTumba;
         int[] opciones = tabla[posicionActual];
-        particulas.Play(); // al desaparecer
-        audioSource.PlayOneShot(sonidoDesaparecer);
-
+     
         if (opciones.Length == 0)
         {
             if (etapaActual == Etapa.Parque)
@@ -115,4 +122,55 @@ audioSource = GetComponent<AudioSource>();
 
         Debug.Log($"Zona: {etapaActual} - Nodo {posicionActual + 1} - Posición: {transform.position}");
     }
+
+IEnumerator DesaparecerConHumo()
+{
+    ocupado = true;
+    camino.Stop();
+    audioSource.PlayOneShot(sonidoDesaparecer);
+
+    GameObject humo = Instantiate(humoPrefab, transform.position, Quaternion.identity);
+    ParticleSystem ps = humo.GetComponentInChildren<ParticleSystem>();
+
+    Bounds b = new Bounds(transform.position, Vector3.zero);
+    foreach (var r in renders)
+        if (!(r is ParticleSystemRenderer)) b.Encapsulate(r.bounds);
+
+    humo.transform.position = b.center;
+    foreach (var p in humo.GetComponentsInChildren<ParticleSystem>())
+    {
+        var s = p.shape;
+        s.enabled = true;
+        s.shapeType = ParticleSystemShapeType.Box;
+        s.scale = b.size;
+    }
+
+    ps.Play();
+
+    float t = 0f;
+    while (ps.particleCount == 0 && t < 1f)
+    {
+        t += Time.deltaTime;
+        yield return null;
+    }
+    yield return new WaitForSeconds(retrasoDesaparecer);
+    Mostrar(false);
+
+    yield return new WaitUntil(() => !ps.IsAlive(true));
+    Destroy(humo);
+
+    AvanzarSiguiente();
+    Mostrar(true);
+    if (caminoActivo) camino.Play();
+    ocupado = false;
+}
+
+void Mostrar(bool visible)
+{
+    foreach (var r in renders)
+        if (!(r is ParticleSystemRenderer)) r.enabled = visible;
+    foreach (var c in colliders) c.enabled = visible;
+}
+
+bool EsFinal() => etapaActual == Etapa.Tumba && puedoIrTumba[posicionActual].Length == 0;
 }
